@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   FilesetResolver,
+  FaceDetector,
   HandLandmarker,
   type NormalizedLandmark,
 } from "@mediapipe/tasks-vision";
@@ -25,6 +26,8 @@ const VISION_VERSION = "1.4.0";
 const WASM_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VISION_VERSION}/wasm`;
 const MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+const FACE_MODEL_URL =
+  "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/latest/blaze_face_short_range.tflite";
 
 const HAND_CONNECTIONS: ReadonlyArray<readonly [number, number]> = [
   [0, 1], [1, 2], [2, 3], [3, 4],
@@ -126,6 +129,7 @@ function drawOrb(
   radius: number,
   time: number,
   charge: number,
+  windStrength: number,
 ) {
   const pulse = 1 + Math.sin(time * 0.008) * 0.045;
   const r = radius * pulse;
@@ -145,6 +149,38 @@ function drawOrb(
   context.beginPath();
   context.arc(0, 0, r * 2.05, 0, Math.PI * 2);
   context.fill();
+
+  for (let gust = 0; gust < 5; gust += 1) {
+    context.save();
+    const rotation = time * (gust % 2 === 0 ? 0.00085 : -0.0011) + gust * 1.21;
+    context.rotate(rotation);
+    context.beginPath();
+    context.ellipse(0, 0, r * (1.12 + gust * 0.09), r * (0.82 + (gust % 3) * 0.13), 0, -0.9, 1.7 + (gust % 2) * 0.35);
+    context.strokeStyle = `rgba(${gust % 2 ? "89, 202, 255" : "224, 251, 255"}, ${(0.1 + windStrength * 0.34) * energy})`;
+    context.lineWidth = Math.max(1, r * (gust % 2 ? 0.018 : 0.025));
+    context.shadowBlur = r * 0.25;
+    context.shadowColor = "#58c9ff";
+    context.stroke();
+    context.restore();
+  }
+
+  for (let ribbon = 0; ribbon < 7; ribbon += 1) {
+    const angle = (Math.PI * 2 * ribbon) / 7 + time * (ribbon % 2 ? -0.0012 : 0.001);
+    const orbit = r * (1.02 + (ribbon % 3) * 0.12);
+    context.beginPath();
+    context.moveTo(Math.cos(angle) * orbit, Math.sin(angle) * orbit * 0.72);
+    context.quadraticCurveTo(
+      Math.cos(angle + 0.42) * orbit * 1.18,
+      Math.sin(angle + 0.42) * orbit * 0.9,
+      Math.cos(angle + 0.76) * orbit * 1.28,
+      Math.sin(angle + 0.76) * orbit * 0.72,
+    );
+    context.strokeStyle = `rgba(169, 239, 255, ${(0.12 + windStrength * 0.46) * energy})`;
+    context.lineWidth = Math.max(0.8, r * 0.018);
+    context.shadowBlur = r * 0.28;
+    context.shadowColor = "#63d5ff";
+    context.stroke();
+  }
 
   const flare = context.createLinearGradient(-r * 2.8, 0, r * 2.8, 0);
   flare.addColorStop(0, "rgba(83, 180, 255, 0)");
@@ -296,6 +332,7 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const landmarkerRef = useRef<HandLandmarker | null>(null);
+  const faceDetectorRef = useRef<FaceDetector | null>(null);
   const animationRef = useRef<number>(0);
   const runningRef = useRef(false);
   const previewRef = useRef(false);
@@ -306,6 +343,15 @@ export default function App() {
   const previousGestureRef = useRef(false);
   const previousChargeRef = useRef(-1);
   const lastLandmarksRef = useRef<NormalizedLandmark[][]>([]);
+  const faceWidthRef = useRef(0);
+  const faceDetectedAtRef = useRef(0);
+  const rasenganLockedRef = useRef(false);
+  const lockedPalmRef = useRef<Point | null>(null);
+  const lockedPalmWidthRef = useRef(0);
+  const lockedPalmSeenAtRef = useRef(0);
+  const rasenganLockedAtRef = useRef(0);
+  const lockedStartRadiusRef = useRef(0);
+  const lockedFaceWidthRef = useRef(0);
 
   const [isStarting, setIsStarting] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
@@ -329,6 +375,8 @@ export default function App() {
     streamRef.current = null;
     landmarkerRef.current?.close();
     landmarkerRef.current = null;
+    faceDetectorRef.current?.close();
+    faceDetectorRef.current = null;
 
     if (videoRef.current) videoRef.current.srcObject = null;
     signStartedRef.current = null;
@@ -338,6 +386,15 @@ export default function App() {
     previousGestureRef.current = false;
     previousChargeRef.current = -1;
     lastLandmarksRef.current = [];
+    faceWidthRef.current = 0;
+    faceDetectedAtRef.current = 0;
+    rasenganLockedRef.current = false;
+    lockedPalmRef.current = null;
+    lockedPalmWidthRef.current = 0;
+    lockedPalmSeenAtRef.current = 0;
+    rasenganLockedAtRef.current = 0;
+    lockedStartRadiusRef.current = 0;
+    lockedFaceWidthRef.current = 0;
     setIsRunning(false);
     setIsStarting(false);
     setSequenceStage("sign");
@@ -359,6 +416,15 @@ export default function App() {
     rubSamplesRef.current = [];
     previousGestureRef.current = false;
     previousChargeRef.current = -1;
+    faceWidthRef.current = 0;
+    faceDetectedAtRef.current = 0;
+    rasenganLockedRef.current = false;
+    lockedPalmRef.current = null;
+    lockedPalmWidthRef.current = 0;
+    lockedPalmSeenAtRef.current = 0;
+    rasenganLockedAtRef.current = 0;
+    lockedStartRadiusRef.current = 0;
+    lockedFaceWidthRef.current = 0;
     setSequenceStage("sign");
     setGestureActive(false);
     setCharge(0);
@@ -383,7 +449,7 @@ export default function App() {
       video.srcObject = stream;
       await video.play();
 
-      setMessage("Memuat model pelacak tangan...");
+      setMessage("Memuat model tangan dan skala wajah...");
       const fileset = await FilesetResolver.forVisionTasks(WASM_URL);
       let landmarker: HandLandmarker;
 
@@ -408,12 +474,22 @@ export default function App() {
       }
 
       landmarkerRef.current = landmarker;
+      try {
+        faceDetectorRef.current = await FaceDetector.createFromOptions(fileset, {
+          baseOptions: { modelAssetPath: FACE_MODEL_URL, delegate: "CPU" },
+          runningMode: "VIDEO",
+          minDetectionConfidence: 0.45,
+        });
+      } catch {
+        faceDetectorRef.current = null;
+      }
       runningRef.current = true;
       setIsStarting(false);
       setIsRunning(true);
       setMessage("Tunjukkan kedua tangan ke kamera");
 
       let previousInference = -1;
+      let previousFaceInference = -1;
       let frames = 0;
       let fpsStartedAt = performance.now();
       let lastUiUpdate = 0;
@@ -448,6 +524,20 @@ export default function App() {
           lastLandmarksRef.current = result.landmarks;
           previousInference = now;
           inferenceUpdated = true;
+        }
+        if (videoWidth > 0 && videoHeight > 0 && faceDetectorRef.current && now - previousFaceInference >= 180) {
+          const faceResult = faceDetectorRef.current.detectForVideo(currentVideo, now);
+          const detectedFaceWidth = faceResult.detections.reduce(
+            (widest, detection) => Math.max(widest, detection.boundingBox?.width ?? 0),
+            0,
+          );
+          if (detectedFaceWidth > 0) {
+            faceWidthRef.current = faceWidthRef.current > 0
+              ? faceWidthRef.current * 0.72 + detectedFaceWidth * 0.28
+              : detectedFaceWidth;
+            faceDetectedAtRef.current = now;
+          }
+          previousFaceInference = now;
         }
 
         const sourceHands = lastLandmarksRef.current;
@@ -492,10 +582,55 @@ export default function App() {
         let orbRadius = 56;
         let progress = 0;
         let forming = false;
+        let windStrength = 0;
         let nextMessage = "Tunjukkan kedua tangan ke kamera";
         const currentStage = sequenceStageRef.current;
+        const detectedFaceWidth = faceWidthRef.current > 0 && now - faceDetectedAtRef.current < 1800
+          ? faceWidthRef.current
+          : 0;
 
-        if (currentStage === "sign") {
+        if (currentStage === "rub" && rasenganLockedRef.current) {
+          if (sourceHands.length > 0) {
+            const palms = sourceHands.map((hand) => ({
+              center: averageLandmarks(hand),
+              width: landmarkDistance(hand[5], hand[17], videoWidth, videoHeight),
+            }));
+            const trackedPalm = lockedPalmRef.current
+              ? palms.reduce((nearest, palm) => {
+                const nearestDistance = Math.hypot(
+                  (nearest.center.x - lockedPalmRef.current!.x) * videoWidth,
+                  (nearest.center.y - lockedPalmRef.current!.y) * videoHeight,
+                );
+                const palmDistance = Math.hypot(
+                  (palm.center.x - lockedPalmRef.current!.x) * videoWidth,
+                  (palm.center.y - lockedPalmRef.current!.y) * videoHeight,
+                );
+                return palmDistance < nearestDistance ? palm : nearest;
+              })
+              : palms.reduce((lower, palm) => palm.center.y > lower.center.y ? palm : lower);
+            lockedPalmRef.current = trackedPalm.center;
+            lockedPalmWidthRef.current = trackedPalm.width;
+            lockedPalmSeenAtRef.current = now;
+          }
+
+          const lockedPalm = lockedPalmRef.current;
+          if (lockedPalm && now - lockedPalmSeenAtRef.current < 900 && videoWidth > 0 && videoHeight > 0) {
+            const faceWidth = detectedFaceWidth || lockedFaceWidthRef.current || lockedPalmWidthRef.current * 3;
+            const palmOffset = lockedPalmWidthRef.current * 0.1;
+            center = mapPoint({ x: lockedPalm.x, y: lockedPalm.y - palmOffset / videoHeight });
+            const targetRadius = Math.min(height * 0.42, Math.max(36, faceWidth * scale / 3));
+            const growth = Math.min(1, Math.max(0, (now - rasenganLockedAtRef.current) / 850));
+            const easedGrowth = 1 - (1 - growth) ** 3;
+            orbRadius = lockedStartRadiusRef.current
+              + (targetRadius - lockedStartRadiusRef.current) * easedGrowth;
+            progress = 1;
+            forming = true;
+            windStrength = 1;
+            nextMessage = "Rasengan stabil di telapak. Gerakkan tanganmu untuk mengarahkannya";
+          } else {
+            nextMessage = "Telapak tidak terlihat. Tahan tangan penadah di depan kamera";
+          }
+        } else if (currentStage === "sign") {
           if (sourceHands.length >= 2 && videoWidth > 0 && videoHeight > 0) {
             if (isCrossedFingerSign(sourceHands, videoWidth, videoHeight)) {
               signStartedRef.current ??= now;
@@ -527,22 +662,26 @@ export default function App() {
           const firstPalmWidth = landmarkDistance(first[5], first[17], videoWidth, videoHeight);
           const secondPalmWidth = landmarkDistance(second[5], second[17], videoWidth, videoHeight);
           const averagePalmWidth = (firstPalmWidth + secondPalmWidth) / 2;
-          const holder = firstCenter.y > secondCenter.y ? firstCenter : secondCenter;
+          const holderIsFirst = firstCenter.y > secondCenter.y;
+          const holder = holderIsFirst ? firstCenter : secondCenter;
           const rubbingHand = firstCenter.y > secondCenter.y ? secondCenter : firstCenter;
+          const holderPalmWidth = holderIsFirst ? firstPalmWidth : secondPalmWidth;
           const dx = (rubbingHand.x - holder.x) * videoWidth;
           const dy = (rubbingHand.y - holder.y) * videoHeight;
           const spacing = Math.hypot(dx, dy);
+          const faceWidth = detectedFaceWidth || averagePalmWidth * 3;
+          const targetGap = faceWidth * 0.5;
           const isRubbingPosition = dy < -averagePalmWidth * 0.16
-            && Math.abs(dx) < averagePalmWidth * 1.75
-            && spacing > averagePalmWidth * 0.3
-            && spacing < averagePalmWidth * 2.2;
+            && Math.abs(dx) < targetGap * 1.15
+            && spacing > targetGap * 0.58
+            && spacing < targetGap * 1.48;
 
           forming = isRubbingPosition;
           center = mapPoint({
             x: (firstCenter.x + secondCenter.x) / 2,
             y: (firstCenter.y + secondCenter.y) / 2,
           });
-          orbRadius = Math.max(34, Math.min(96, averagePalmWidth * scale * 0.62));
+          orbRadius = Math.min(height * 0.26, Math.max(32, faceWidth * scale * 0.25));
 
           if (inferenceUpdated) {
             if (isRubbingPosition) {
@@ -574,17 +713,32 @@ export default function App() {
           const turningProgress = motion.sweep / (Math.PI * 1.3);
           const rubbingProgress = motion.travel / Math.max(1, averagePalmWidth * 3.2);
           progress = Math.min(1, Math.max(turningProgress, rubbingProgress));
+          windStrength = 0.18 + progress * 0.42;
           nextMessage = isRubbingPosition
             ? progress >= 1
-              ? "Rasengan aktif. Terus gosok tangan di ruang bola"
-              : "Gosok atau putar tangan atas di atas telapak"
+              ? "Chakra penuh. Rasengan akan menetap di telapak"
+              : "Gosok di ruang bola seukuran setengah wajah"
             : "Telapak bawah menadah, tangan satunya bergerak di atasnya";
+
+          if (isRubbingPosition && progress >= 1) {
+            rasenganLockedRef.current = true;
+            lockedPalmRef.current = holder;
+            lockedPalmWidthRef.current = holderPalmWidth;
+            lockedPalmSeenAtRef.current = now;
+            rasenganLockedAtRef.current = now;
+            lockedStartRadiusRef.current = orbRadius;
+            lockedFaceWidthRef.current = faceWidth;
+            center = mapPoint({ x: holder.x, y: holder.y - holderPalmWidth * 0.1 / videoHeight });
+            forming = true;
+            windStrength = 1;
+            nextMessage = "Rasengan stabil di telapak. Gerakkan tanganmu untuk mengarahkannya";
+          }
         } else {
           rubSamplesRef.current = [];
           nextMessage = "Sign aktif. Tunjukkan lagi kedua tangan untuk mulai menggosok";
         }
 
-        const isActive = sequenceStageRef.current === "rub" && forming && progress >= 1;
+        const isActive = rasenganLockedRef.current || (sequenceStageRef.current === "rub" && forming && progress >= 1);
         if (previousGestureRef.current !== isActive) {
           previousGestureRef.current = isActive;
           setGestureActive(isActive);
@@ -597,7 +751,7 @@ export default function App() {
         }
 
         if (center && ((sequenceStageRef.current === "rub" && forming) || previewRef.current)) {
-          drawOrb(context, center.x, center.y, orbRadius, now, previewRef.current ? 1 : 0.25 + progress * 0.75);
+          drawOrb(context, center.x, center.y, orbRadius, now, previewRef.current ? 1 : 0.25 + progress * 0.75, windStrength);
         }
 
         if (now - lastUiUpdate > 120) {
@@ -652,6 +806,13 @@ export default function App() {
     rubSamplesRef.current = [];
     previousGestureRef.current = false;
     previousChargeRef.current = -1;
+    rasenganLockedRef.current = false;
+    lockedPalmRef.current = null;
+    lockedPalmWidthRef.current = 0;
+    lockedPalmSeenAtRef.current = 0;
+    rasenganLockedAtRef.current = 0;
+    lockedStartRadiusRef.current = 0;
+    lockedFaceWidthRef.current = 0;
     setSequenceStage("sign");
     setGestureActive(false);
     setCharge(0);
@@ -726,10 +887,14 @@ export default function App() {
               <div className="guide-number">02</div>
               <div className="guide-icon"><Sparkles size={17} /></div>
               <div className="guide-text">
-                <strong>{sequenceStage === "rub" ? "Tadah lalu gosok" : "Siapkan ruang bola"}</strong>
-                <span>Tangan bawah menadah, tangan atas menggosok di atasnya.</span>
+                <strong>{gestureActive ? "Rasengan stabil" : sequenceStage === "rub" ? "Tadah lalu gosok" : "Siapkan ruang bola"}</strong>
+                <span>{gestureActive
+                  ? "Menetap di telapak, membesar hingga ⅔ lebar wajah."
+                  : sequenceStage === "rub"
+                    ? "Jarak tangan kira-kira ½ lebar wajah."
+                    : "Bentuk ruang bola selebar ½ wajah."}</span>
               </div>
-              <span className="hold-pill">{sequenceStage === "rub" ? `${charge}%` : "3D"}</span>
+              <span className="hold-pill">{sequenceStage === "rub" ? `${charge}%` : "½"}</span>
             </div>
             <div className="charge-track"><div className="charge-fill" style={{ width: `${charge}%` }} /></div>
           </div>
