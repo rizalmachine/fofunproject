@@ -41,6 +41,115 @@ const HAND_CONNECTIONS: ReadonlyArray<readonly [number, number]> = [
 type Point = { x: number; y: number };
 type SequenceStage = "sign" | "rub";
 type MotionSample = { time: number; angle: number; x: number; y: number };
+type WindAudioRig = {
+  context: AudioContext;
+  noise: AudioBufferSourceNode;
+  sweep: OscillatorNode;
+  filter: BiquadFilterNode;
+  windGain: GainNode;
+  rumbleGain: GainNode;
+};
+
+function createWindAudioRig(): WindAudioRig | null {
+  if (typeof window.AudioContext === "undefined") return null;
+
+  try {
+    const context = new AudioContext();
+    const buffer = context.createBuffer(1, context.sampleRate * 3, context.sampleRate);
+    const noiseSamples = buffer.getChannelData(0);
+    for (let index = 0; index < noiseSamples.length; index += 1) {
+      noiseSamples[index] = (Math.random() * 2 - 1) * 0.42;
+    }
+
+    const noise = context.createBufferSource();
+    noise.buffer = buffer;
+    noise.loop = true;
+
+    const filter = context.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.value = 420;
+    filter.Q.value = 0.7;
+    const lowFilter = context.createBiquadFilter();
+    lowFilter.type = "lowpass";
+    lowFilter.frequency.value = 180;
+
+    const windGain = context.createGain();
+    windGain.gain.value = 0;
+    const rumbleGain = context.createGain();
+    rumbleGain.gain.value = 0;
+    const sweep = context.createOscillator();
+    sweep.frequency.value = 0.32;
+    const sweepDepth = context.createGain();
+    sweepDepth.gain.value = 320;
+
+    noise.connect(filter);
+    filter.connect(windGain);
+    windGain.connect(context.destination);
+    noise.connect(lowFilter);
+    lowFilter.connect(rumbleGain);
+    rumbleGain.connect(context.destination);
+    sweep.connect(sweepDepth);
+    sweepDepth.connect(filter.frequency);
+    noise.start();
+    sweep.start();
+
+    return { context, noise, sweep, filter, windGain, rumbleGain };
+  } catch {
+    return null;
+  }
+}
+
+function setWindAudioIntensity(rig: WindAudioRig | null, intensity: number) {
+  if (!rig || rig.context.state === "closed") return;
+  const level = Math.max(0, Math.min(1, intensity));
+  const now = rig.context.currentTime;
+  rig.windGain.gain.setTargetAtTime(level * 0.16, now, 0.18);
+  rig.rumbleGain.gain.setTargetAtTime(level * 0.055, now, 0.22);
+  rig.filter.frequency.setTargetAtTime(360 + level * 420, now, 0.28);
+}
+
+function closeWindAudioRig(rig: WindAudioRig) {
+  setWindAudioIntensity(rig, 0);
+  window.setTimeout(() => {
+    try {
+      rig.noise.stop();
+      rig.sweep.stop();
+    } catch {
+      // The audio nodes may already be stopped if the browser closed the context.
+    }
+    void rig.context.close();
+  }, 700);
+}
+
+function shoutRasengan() {
+  if (!("speechSynthesis" in window) || typeof SpeechSynthesisUtterance === "undefined") return;
+  try {
+    const japaneseVoice = window.speechSynthesis.getVoices().find((voice) => voice.lang.toLowerCase().startsWith("ja"));
+    const utterance = new SpeechSynthesisUtterance(japaneseVoice ? "螺旋丸！" : "Rasengan!");
+    utterance.lang = japaneseVoice?.lang ?? "en-US";
+    if (japaneseVoice) utterance.voice = japaneseVoice;
+    utterance.pitch = 1.32;
+    utterance.rate = 0.82;
+    utterance.volume = 1;
+    window.speechSynthesis.speak(utterance);
+  } catch {
+    // Keep the camera and orb animation running if speech synthesis is unavailable.
+  }
+}
+
+function drawPalmLight(context: CanvasRenderingContext2D, x: number, y: number, radius: number, intensity: number) {
+  const spill = context.createRadialGradient(x, y, 0, x, y, radius);
+  spill.addColorStop(0, `rgba(201, 249, 255, ${0.28 * intensity})`);
+  spill.addColorStop(0.32, `rgba(69, 201, 255, ${0.16 * intensity})`);
+  spill.addColorStop(1, "rgba(29, 147, 255, 0)");
+  context.save();
+  context.globalCompositeOperation = "screen";
+  context.fillStyle = spill;
+  context.beginPath();
+  context.arc(x, y, radius, 0, Math.PI * 2);
+  context.fill();
+  context.restore();
+}
 
 function averageLandmarks(landmarks: NormalizedLandmark[]): Point {
   const palmPoints = [0, 5, 9, 13, 17].map((index) => landmarks[index]);
@@ -208,23 +317,42 @@ function drawOrb(
   context.arc(0, 0, r * 0.79, 0, Math.PI * 2);
   context.clip();
   context.shadowBlur = r * 0.12;
-  for (let strand = 0; strand < 34; strand += 1) {
-    const startAngle = (Math.PI * 2 * strand) / 34;
+  for (let strand = 0; strand < 44; strand += 1) {
+    const startAngle = (Math.PI * 2 * strand) / 44;
+    const shellLayer = 0.35 + (strand % 8) * 0.045;
+    const turns = 1.1 + (strand % 6) * 0.31;
     context.beginPath();
-    for (let step = 0; step <= 28; step += 1) {
-      const progress = step / 28;
-      const twist = startAngle + progress * 8.4 + time * (strand % 2 === 0 ? 0.00105 : -0.0013);
-      const ripple = Math.sin(progress * 19 + strand * 1.71 + time * 0.003) * r * 0.027;
-      const strandRadius = r * (0.04 + progress * 0.68) + ripple;
+    for (let step = 0; step <= 22; step += 1) {
+      const progress = step / 22;
+      const twist = startAngle + progress * Math.PI * 2 * turns + time * (strand % 2 === 0 ? 0.00105 : -0.0013);
+      const ripple = Math.sin(progress * 18 + strand * 1.71 + time * 0.003) * r * 0.052
+        + Math.sin(progress * 31 + strand * 0.83 - time * 0.002) * r * 0.022;
+      const strandRadius = r * shellLayer + ripple;
       const px = Math.cos(twist) * strandRadius;
-      const py = Math.sin(twist) * strandRadius * 0.78;
+      const py = Math.sin(twist) * strandRadius * 0.86;
       if (step === 0) context.moveTo(px, py);
       else context.lineTo(px, py);
     }
     context.strokeStyle = strand % 4 === 0
-      ? `rgba(227, 253, 255, ${0.5 * energy})`
-      : `rgba(${strand % 2 === 0 ? "71, 203, 255" : "55, 130, 255"}, ${0.42 * energy})`;
-    context.lineWidth = Math.max(0.75, r * (strand % 5 === 0 ? 0.018 : 0.011));
+      ? `rgba(239, 254, 255, ${0.58 * energy})`
+      : `rgba(${strand % 2 === 0 ? "78, 211, 255" : "49, 139, 255"}, ${0.46 * energy})`;
+    context.lineWidth = Math.max(0.7, r * (strand % 5 === 0 ? 0.016 : 0.009));
+    context.stroke();
+  }
+  for (let vortex = 0; vortex < 9; vortex += 1) {
+    const startAngle = (Math.PI * 2 * vortex) / 9 + time * (vortex % 2 ? -0.0011 : 0.0009);
+    context.beginPath();
+    for (let step = 0; step <= 18; step += 1) {
+      const progress = step / 18;
+      const angle = startAngle + progress * 5.2;
+      const radiusAtStep = r * (0.04 + progress * 0.39 + Math.sin(progress * 15 + vortex) * 0.018);
+      const px = Math.cos(angle) * radiusAtStep;
+      const py = Math.sin(angle) * radiusAtStep * 0.9;
+      if (step === 0) context.moveTo(px, py);
+      else context.lineTo(px, py);
+    }
+    context.strokeStyle = `rgba(225, 251, 255, ${0.54 * energy})`;
+    context.lineWidth = Math.max(0.75, r * 0.012);
     context.stroke();
   }
   context.restore();
@@ -267,12 +395,13 @@ function drawOrb(
   context.stroke();
   context.restore();
 
-  const core = context.createRadialGradient(-r * 0.27, -r * 0.32, 0, -r * 0.18, -r * 0.22, r * 0.27);
-  core.addColorStop(0, `rgba(255, 255, 255, ${0.95 * energy})`);
-  core.addColorStop(0.24, `rgba(239, 255, 255, ${0.52 * energy})`);
+  const core = context.createRadialGradient(-r * 0.08, -r * 0.1, 0, -r * 0.04, -r * 0.04, r * 0.4);
+  core.addColorStop(0, `rgba(255, 255, 255, ${1 * energy})`);
+  core.addColorStop(0.22, `rgba(239, 255, 255, ${0.76 * energy})`);
+  core.addColorStop(0.52, `rgba(177, 239, 255, ${0.3 * energy})`);
   core.addColorStop(1, "rgba(190, 247, 255, 0)");
   context.beginPath();
-  context.arc(-r * 0.16, -r * 0.2, r * 0.3, 0, Math.PI * 2);
+  context.arc(-r * 0.04, -r * 0.04, r * 0.43, 0, Math.PI * 2);
   context.fillStyle = core;
   context.fill();
 
@@ -333,6 +462,7 @@ export default function App() {
   const streamRef = useRef<MediaStream | null>(null);
   const landmarkerRef = useRef<HandLandmarker | null>(null);
   const faceDetectorRef = useRef<FaceDetector | null>(null);
+  const windAudioRef = useRef<WindAudioRig | null>(null);
   const animationRef = useRef<number>(0);
   const runningRef = useRef(false);
   const previewRef = useRef(false);
@@ -352,6 +482,7 @@ export default function App() {
   const rasenganLockedAtRef = useRef(0);
   const lockedStartRadiusRef = useRef(0);
   const lockedFaceWidthRef = useRef(0);
+  const shoutPlayedRef = useRef(false);
 
   const [isStarting, setIsStarting] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
@@ -377,6 +508,10 @@ export default function App() {
     landmarkerRef.current = null;
     faceDetectorRef.current?.close();
     faceDetectorRef.current = null;
+    if (windAudioRef.current) {
+      closeWindAudioRig(windAudioRef.current);
+      windAudioRef.current = null;
+    }
 
     if (videoRef.current) videoRef.current.srcObject = null;
     signStartedRef.current = null;
@@ -395,6 +530,7 @@ export default function App() {
     rasenganLockedAtRef.current = 0;
     lockedStartRadiusRef.current = 0;
     lockedFaceWidthRef.current = 0;
+    shoutPlayedRef.current = false;
     setIsRunning(false);
     setIsStarting(false);
     setSequenceStage("sign");
@@ -411,6 +547,11 @@ export default function App() {
     setErrorMessage("");
     setIsStarting(true);
     setMessage("Meminta akses kamera...");
+    shoutPlayedRef.current = false;
+    windAudioRef.current = createWindAudioRig();
+    if (windAudioRef.current?.context.state === "suspended") {
+      void windAudioRef.current.context.resume().catch(() => undefined);
+    }
     sequenceStageRef.current = "sign";
     signStartedRef.current = null;
     rubSamplesRef.current = [];
@@ -493,6 +634,7 @@ export default function App() {
       let frames = 0;
       let fpsStartedAt = performance.now();
       let lastUiUpdate = 0;
+      let lastWindUpdate = 0;
       let displayedMessage = "Bentuk sign jari silang untuk memulai";
 
       const drawFrame = (now: number) => {
@@ -553,6 +695,7 @@ export default function App() {
 
         for (const hand of sourceHands) {
           context.save();
+          context.globalAlpha = rasenganLockedRef.current ? 0.24 : 1;
           context.lineCap = "round";
           context.lineJoin = "round";
           context.strokeStyle = "rgba(108, 222, 255, 0.8)";
@@ -579,6 +722,7 @@ export default function App() {
         }
 
         let center: Point | null = null;
+        let palmLight: Point | null = null;
         let orbRadius = 56;
         let progress = 0;
         let forming = false;
@@ -624,10 +768,11 @@ export default function App() {
             const floatingGap = lockedPalmWidthRef.current * 1.3;
             const floatingOffset = floatingGap + orbRadius / scale;
             center = mapPoint({ x: lockedPalm.x, y: lockedPalm.y - floatingOffset / videoHeight });
+            palmLight = mapPoint(lockedPalm);
             progress = 1;
             forming = true;
             windStrength = 1;
-            nextMessage = "Rasengan stabil di telapak. Gerakkan tanganmu untuk mengarahkannya";
+            nextMessage = "Rasengan stabil mengambang di atas telapak";
           } else {
             nextMessage = "Telapak tidak terlihat. Tahan tangan penadah di depan kamera";
           }
@@ -678,6 +823,7 @@ export default function App() {
             && spacing < targetGap * 1.48;
 
           forming = isRubbingPosition;
+          if (isRubbingPosition) palmLight = mapPoint(holder);
           center = mapPoint({
             x: (firstCenter.x + secondCenter.x) / 2,
             y: (firstCenter.y + secondCenter.y) / 2,
@@ -732,9 +878,10 @@ export default function App() {
             const floatingGap = holderPalmWidth * 1.3;
             const floatingOffset = floatingGap + orbRadius / scale;
             center = mapPoint({ x: holder.x, y: holder.y - floatingOffset / videoHeight });
+            palmLight = mapPoint(holder);
             forming = true;
             windStrength = 1;
-            nextMessage = "Rasengan stabil di telapak. Gerakkan tanganmu untuk mengarahkannya";
+            nextMessage = "Rasengan stabil mengambang di atas telapak";
           }
         } else {
           rubSamplesRef.current = [];
@@ -746,6 +893,10 @@ export default function App() {
           previousGestureRef.current = isActive;
           setGestureActive(isActive);
         }
+        if (isActive && !shoutPlayedRef.current) {
+          shoutPlayedRef.current = true;
+          shoutRasengan();
+        }
 
         if (previewRef.current && (!forming || !center)) {
           center = { x: width * 0.5, y: height * 0.52 };
@@ -753,7 +904,20 @@ export default function App() {
           progress = 1;
         }
 
+        const windIntensity = center && previewRef.current
+          ? 0.58
+          : center && forming
+            ? rasenganLockedRef.current ? 1 : 0.28 + progress * 0.52
+            : 0;
+        if (now - lastWindUpdate > 100) {
+          setWindAudioIntensity(windAudioRef.current, windIntensity);
+          lastWindUpdate = now;
+        }
+
         if (center && ((sequenceStageRef.current === "rub" && forming) || previewRef.current)) {
+          if (palmLight && !previewRef.current) {
+            drawPalmLight(context, palmLight.x, palmLight.y, Math.max(30, orbRadius * 0.92), rasenganLockedRef.current ? 1 : 0.55);
+          }
           drawOrb(context, center.x, center.y, orbRadius, now, previewRef.current ? 1 : 0.25 + progress * 0.75, windStrength);
         }
 

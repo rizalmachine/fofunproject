@@ -25,6 +25,7 @@ Tekan **Demo efek** untuk melihat tampilan orb. Untuk memicunya lewat gesture:
 - Sign silang dikenali dari orientasi telunjuk kedua tangan yang saling bersilang, lalu harus ditahan sekitar 0.65 detik.
 - Tahap berikutnya mengukur putaran dan perpindahan tangan atas di atas telapak bawah. Jarak tangan menjadi ruang bola kira-kira setengah lebar wajah.
 - MediaPipe Face Detector mengukur lebar wajah agar ukuran awal dan ukuran akhir Rasengan tetap proporsional. Setelah gerakan cukup, orb terkunci pada posisi di atas telapak bawah, melayang dengan jarak visual sekitar 10 cm, membesar hingga hampir selebar wajah, dan dikelilingi pusaran angin Canvas 2D.
+- Serat energi, inti putih-biru, spill cahaya di telapak, dan pusaran angin digambar langsung di Canvas. Suara angin chakra dibuat lokal dengan Web Audio; saat Rasengan pertama kali stabil, browser menyuarakan “Rasengan!” satu kali memakai suara sintetis yang tersedia.
 - Aplikasi mencoba akselerasi GPU terlebih dahulu, lalu berpindah ke CPU bila GPU browser tidak tersedia.
 
 Kamera dan inferensi video berjalan di perangkat. Model dan WebAssembly diunduh saat aplikasi pertama kali dijalankan. Dokumentasi MediaPipe menyatakan input media diproses di perangkat dan tidak dikirim ke server, tetapi SDK mengirim metrik penggunaan dan performa. [Dokumentasi setup web MediaPipe](https://ai.google.dev/edge/mediapipe/solutions/setup_web).
