@@ -616,13 +616,14 @@ export default function App() {
           const lockedPalm = lockedPalmRef.current;
           if (lockedPalm && now - lockedPalmSeenAtRef.current < 900 && videoWidth > 0 && videoHeight > 0) {
             const faceWidth = detectedFaceWidth || lockedFaceWidthRef.current || lockedPalmWidthRef.current * 3;
-            const palmOffset = lockedPalmWidthRef.current * 0.1;
-            center = mapPoint({ x: lockedPalm.x, y: lockedPalm.y - palmOffset / videoHeight });
-            const targetRadius = Math.min(height * 0.42, Math.max(36, faceWidth * scale / 3));
+            const targetRadius = Math.min(height * 0.46, Math.max(40, faceWidth * scale * 0.45));
             const growth = Math.min(1, Math.max(0, (now - rasenganLockedAtRef.current) / 850));
             const easedGrowth = 1 - (1 - growth) ** 3;
             orbRadius = lockedStartRadiusRef.current
               + (targetRadius - lockedStartRadiusRef.current) * easedGrowth;
+            const floatingGap = lockedPalmWidthRef.current * 1.3;
+            const floatingOffset = floatingGap + orbRadius / scale;
+            center = mapPoint({ x: lockedPalm.x, y: lockedPalm.y - floatingOffset / videoHeight });
             progress = 1;
             forming = true;
             windStrength = 1;
@@ -728,7 +729,9 @@ export default function App() {
             rasenganLockedAtRef.current = now;
             lockedStartRadiusRef.current = orbRadius;
             lockedFaceWidthRef.current = faceWidth;
-            center = mapPoint({ x: holder.x, y: holder.y - holderPalmWidth * 0.1 / videoHeight });
+            const floatingGap = holderPalmWidth * 1.3;
+            const floatingOffset = floatingGap + orbRadius / scale;
+            center = mapPoint({ x: holder.x, y: holder.y - floatingOffset / videoHeight });
             forming = true;
             windStrength = 1;
             nextMessage = "Rasengan stabil di telapak. Gerakkan tanganmu untuk mengarahkannya";
@@ -889,7 +892,7 @@ export default function App() {
               <div className="guide-text">
                 <strong>{gestureActive ? "Rasengan stabil" : sequenceStage === "rub" ? "Tadah lalu gosok" : "Siapkan ruang bola"}</strong>
                 <span>{gestureActive
-                  ? "Menetap di telapak, membesar hingga ⅔ lebar wajah."
+                  ? "Melayang ±10 cm di atas telapak, hampir selebar wajah."
                   : sequenceStage === "rub"
                     ? "Jarak tangan kira-kira ½ lebar wajah."
                     : "Bentuk ruang bola selebar ½ wajah."}</span>
