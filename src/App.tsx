@@ -15,6 +15,7 @@ import {
   LoaderCircle,
   Orbit,
   Play,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Zap,
@@ -35,6 +36,8 @@ const HAND_CONNECTIONS: ReadonlyArray<readonly [number, number]> = [
 ];
 
 type Point = { x: number; y: number };
+type SequenceStage = "sign" | "rub";
+type MotionSample = { time: number; angle: number; x: number; y: number };
 
 function averageLandmarks(landmarks: NormalizedLandmark[]): Point {
   const palmPoints = [0, 5, 9, 13, 17].map((index) => landmarks[index]);
@@ -48,6 +51,74 @@ function landmarkDistance(a: NormalizedLandmark, b: NormalizedLandmark, width: n
   return Math.hypot((a.x - b.x) * width, (a.y - b.y) * height);
 }
 
+function pointToSegmentDistance(point: Point, start: Point, end: Point) {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const lengthSquared = dx * dx + dy * dy;
+  if (lengthSquared === 0) return Math.hypot(point.x - start.x, point.y - start.y);
+  const projection = Math.max(0, Math.min(1, ((point.x - start.x) * dx + (point.y - start.y) * dy) / lengthSquared));
+  return Math.hypot(point.x - (start.x + projection * dx), point.y - (start.y + projection * dy));
+}
+
+function segmentGap(a: Point, b: Point, c: Point, d: Point) {
+  const abx = b.x - a.x;
+  const aby = b.y - a.y;
+  const cdx = d.x - c.x;
+  const cdy = d.y - c.y;
+  const denominator = abx * cdy - aby * cdx;
+  if (Math.abs(denominator) > 0.001) {
+    const acx = c.x - a.x;
+    const acy = c.y - a.y;
+    const alongFirst = (acx * cdy - acy * cdx) / denominator;
+    const alongSecond = (acx * aby - acy * abx) / denominator;
+    if (alongFirst >= 0 && alongFirst <= 1 && alongSecond >= 0 && alongSecond <= 1) return 0;
+  }
+  return Math.min(
+    pointToSegmentDistance(a, c, d),
+    pointToSegmentDistance(b, c, d),
+    pointToSegmentDistance(c, a, b),
+    pointToSegmentDistance(d, a, b),
+  );
+}
+
+function isCrossedFingerSign(hands: NormalizedLandmark[][], width: number, height: number) {
+  if (hands.length < 2) return false;
+  const indexSegments = hands.slice(0, 2).map((hand) => {
+    const start = { x: hand[5].x * width, y: hand[5].y * height };
+    const end = { x: hand[8].x * width, y: hand[8].y * height };
+    return { start, end, dx: end.x - start.x, dy: end.y - start.y, length: Math.hypot(end.x - start.x, end.y - start.y) };
+  });
+
+  const [first, second] = indexSegments;
+  if (!first || !second) return false;
+  const firstVertical = Math.abs(first.dy) > Math.abs(first.dx) * 1.15 && first.dy < 0;
+  const secondVertical = Math.abs(second.dy) > Math.abs(second.dx) * 1.15 && second.dy < 0;
+  const firstHorizontal = Math.abs(first.dx) > Math.abs(first.dy) * 1.15;
+  const secondHorizontal = Math.abs(second.dx) > Math.abs(second.dy) * 1.15;
+  const crossedAxes = (firstVertical && secondHorizontal) || (secondVertical && firstHorizontal);
+  if (!crossedAxes) return false;
+
+  const gap = segmentGap(first.start, first.end, second.start, second.end);
+  return gap <= Math.min(first.length, second.length) * 0.32;
+}
+
+function measureRubMotion(samples: MotionSample[]) {
+  let sweep = 0;
+  let travel = 0;
+  for (let index = 1; index < samples.length; index += 1) {
+    const previous = samples[index - 1];
+    const current = samples[index];
+    if (!previous || !current) continue;
+    const angleDelta = Math.atan2(
+      Math.sin(current.angle - previous.angle),
+      Math.cos(current.angle - previous.angle),
+    );
+    sweep += Math.abs(angleDelta);
+    travel += Math.hypot(current.x - previous.x, current.y - previous.y);
+  }
+  return { sweep, travel };
+}
+
 function drawOrb(
   context: CanvasRenderingContext2D,
   x: number,
@@ -58,68 +129,146 @@ function drawOrb(
 ) {
   const pulse = 1 + Math.sin(time * 0.008) * 0.045;
   const r = radius * pulse;
+  const energy = Math.max(0.12, Math.min(1, charge));
 
   context.save();
   context.translate(x, y);
   context.globalCompositeOperation = "lighter";
 
-  const aura = context.createRadialGradient(0, 0, r * 0.08, 0, 0, r * 1.8);
-  aura.addColorStop(0, `rgba(205, 250, 255, ${0.58 * charge})`);
-  aura.addColorStop(0.22, `rgba(35, 184, 255, ${0.34 * charge})`);
-  aura.addColorStop(0.62, `rgba(20, 108, 255, ${0.11 * charge})`);
+  const aura = context.createRadialGradient(0, 0, r * 0.08, 0, 0, r * 2.05);
+  aura.addColorStop(0, `rgba(219, 253, 255, ${0.64 * energy})`);
+  aura.addColorStop(0.18, `rgba(80, 211, 255, ${0.44 * energy})`);
+  aura.addColorStop(0.52, `rgba(24, 139, 255, ${0.2 * energy})`);
+  aura.addColorStop(0.82, `rgba(17, 87, 255, ${0.06 * energy})`);
   aura.addColorStop(1, "rgba(14, 105, 255, 0)");
   context.fillStyle = aura;
   context.beginPath();
-  context.arc(0, 0, r * 1.8, 0, Math.PI * 2);
+  context.arc(0, 0, r * 2.05, 0, Math.PI * 2);
   context.fill();
 
-  for (let ring = 0; ring < 3; ring += 1) {
-    context.save();
-    context.rotate(time * (ring % 2 === 0 ? 0.001 : -0.0014) + ring * 1.9);
+  const flare = context.createLinearGradient(-r * 2.8, 0, r * 2.8, 0);
+  flare.addColorStop(0, "rgba(83, 180, 255, 0)");
+  flare.addColorStop(0.37, `rgba(126, 221, 255, ${0.06 * energy})`);
+  flare.addColorStop(0.5, `rgba(235, 253, 255, ${0.34 * energy})`);
+  flare.addColorStop(0.63, `rgba(126, 221, 255, ${0.06 * energy})`);
+  flare.addColorStop(1, "rgba(83, 180, 255, 0)");
+  context.fillStyle = flare;
+  context.fillRect(-r * 2.8, -r * 0.045, r * 5.6, r * 0.09);
+
+  const shell = context.createRadialGradient(-r * 0.28, -r * 0.36, r * 0.06, 0, 0, r * 0.86);
+  shell.addColorStop(0, `rgba(164, 246, 255, ${0.26 * energy})`);
+  shell.addColorStop(0.34, `rgba(39, 167, 255, ${0.32 * energy})`);
+  shell.addColorStop(0.78, `rgba(16, 74, 205, ${0.62 * energy})`);
+  shell.addColorStop(1, `rgba(4, 23, 81, ${0.1 * energy})`);
+  context.beginPath();
+  context.arc(0, 0, r * 0.82, 0, Math.PI * 2);
+  context.fillStyle = shell;
+  context.shadowBlur = r * 0.72;
+  context.shadowColor = `rgba(45, 171, 255, ${0.9 * energy})`;
+  context.fill();
+
+  context.save();
+  context.beginPath();
+  context.arc(0, 0, r * 0.79, 0, Math.PI * 2);
+  context.clip();
+  context.shadowBlur = r * 0.12;
+  for (let strand = 0; strand < 34; strand += 1) {
+    const startAngle = (Math.PI * 2 * strand) / 34;
     context.beginPath();
-    context.setLineDash([r * (0.46 + ring * 0.08), r * 0.22]);
-    context.lineDashOffset = -time * (0.08 + ring * 0.025);
-    context.ellipse(0, 0, r * (1.02 + ring * 0.14), r * (0.48 + ring * 0.12), ring * 0.52, 0.15, Math.PI * 1.94);
-    context.strokeStyle = `rgba(${ring === 0 ? "218, 251, 255" : "74, 191, 255"}, ${0.9 - ring * 0.17})`;
-    context.lineWidth = Math.max(1.5, r * (0.047 - ring * 0.007));
+    for (let step = 0; step <= 28; step += 1) {
+      const progress = step / 28;
+      const twist = startAngle + progress * 8.4 + time * (strand % 2 === 0 ? 0.00105 : -0.0013);
+      const ripple = Math.sin(progress * 19 + strand * 1.71 + time * 0.003) * r * 0.027;
+      const strandRadius = r * (0.04 + progress * 0.68) + ripple;
+      const px = Math.cos(twist) * strandRadius;
+      const py = Math.sin(twist) * strandRadius * 0.78;
+      if (step === 0) context.moveTo(px, py);
+      else context.lineTo(px, py);
+    }
+    context.strokeStyle = strand % 4 === 0
+      ? `rgba(227, 253, 255, ${0.5 * energy})`
+      : `rgba(${strand % 2 === 0 ? "71, 203, 255" : "55, 130, 255"}, ${0.42 * energy})`;
+    context.lineWidth = Math.max(0.75, r * (strand % 5 === 0 ? 0.018 : 0.011));
+    context.stroke();
+  }
+  context.restore();
+
+  for (let ring = 0; ring < 4; ring += 1) {
+    context.save();
+    context.rotate(time * (ring % 2 === 0 ? 0.001 : -0.0014) + ring * 1.37);
+    context.beginPath();
+    context.setLineDash([r * (0.5 + ring * 0.05), r * (0.2 + ring * 0.025)]);
+    context.lineDashOffset = -time * (0.065 + ring * 0.02);
+    context.ellipse(0, 0, r * (0.82 + ring * 0.16), r * (0.42 + ring * 0.11), ring * 0.44, 0.15, Math.PI * 1.94);
+    context.strokeStyle = `rgba(${ring === 0 ? "231, 253, 255" : "80, 195, 255"}, ${(0.86 - ring * 0.15) * energy})`;
+    context.lineWidth = Math.max(1, r * (0.031 - ring * 0.004));
     context.shadowBlur = r * 0.34;
     context.shadowColor = "#24baff";
     context.stroke();
     context.restore();
   }
 
-  const sphere = context.createRadialGradient(-r * 0.28, -r * 0.33, r * 0.02, 0, 0, r);
-  sphere.addColorStop(0, "#ffffff");
-  sphere.addColorStop(0.15, "#d6fbff");
-  sphere.addColorStop(0.34, "#71dcff");
-  sphere.addColorStop(0.62, "#1595ff");
-  sphere.addColorStop(0.88, "#1251dc");
-  sphere.addColorStop(1, "rgba(10, 38, 118, 0.08)");
+  const sphere = context.createRadialGradient(-r * 0.24, -r * 0.31, r * 0.025, 0, 0, r * 0.7);
+  sphere.addColorStop(0, `rgba(255, 255, 255, ${0.94 * energy})`);
+  sphere.addColorStop(0.12, `rgba(218, 251, 255, ${0.88 * energy})`);
+  sphere.addColorStop(0.28, `rgba(106, 220, 255, ${0.78 * energy})`);
+  sphere.addColorStop(0.55, `rgba(27, 145, 255, ${0.72 * energy})`);
+  sphere.addColorStop(0.82, `rgba(14, 63, 190, ${0.58 * energy})`);
+  sphere.addColorStop(1, "rgba(10, 38, 118, 0.04)");
   context.beginPath();
-  context.arc(0, 0, r * 0.72, 0, Math.PI * 2);
+  context.arc(0, 0, r * 0.69, 0, Math.PI * 2);
   context.fillStyle = sphere;
-  context.shadowBlur = r * 0.72;
+  context.shadowBlur = r * 0.55;
   context.shadowColor = "#239dff";
   context.fill();
 
   context.save();
-  context.rotate(-time * 0.002);
+  context.rotate(-time * 0.0023);
   context.beginPath();
   context.arc(0, 0, r * 0.51, -0.7, Math.PI * 1.22);
-  context.strokeStyle = `rgba(242, 255, 255, ${0.7 * charge})`;
-  context.lineWidth = Math.max(1, r * 0.035);
+  context.strokeStyle = `rgba(244, 255, 255, ${0.8 * energy})`;
+  context.lineWidth = Math.max(1, r * 0.026);
   context.stroke();
   context.restore();
 
-  for (let i = 0; i < 8; i += 1) {
-    const angle = (Math.PI * 2 * i) / 8 + time * (i % 2 ? 0.0012 : -0.001);
-    const orbit = r * (1.18 + ((i % 3) * 0.13));
+  const core = context.createRadialGradient(-r * 0.27, -r * 0.32, 0, -r * 0.18, -r * 0.22, r * 0.27);
+  core.addColorStop(0, `rgba(255, 255, 255, ${0.95 * energy})`);
+  core.addColorStop(0.24, `rgba(239, 255, 255, ${0.52 * energy})`);
+  core.addColorStop(1, "rgba(190, 247, 255, 0)");
+  context.beginPath();
+  context.arc(-r * 0.16, -r * 0.2, r * 0.3, 0, Math.PI * 2);
+  context.fillStyle = core;
+  context.fill();
+
+  for (let filament = 0; filament < 11; filament += 1) {
+    const angle = (Math.PI * 2 * filament) / 11 + time * (filament % 2 ? 0.0013 : -0.0011);
+    const innerRadius = r * (0.7 + (filament % 3) * 0.035);
+    const outerRadius = r * (1.03 + (filament % 4) * 0.12);
+    context.beginPath();
+    context.moveTo(Math.cos(angle) * innerRadius, Math.sin(angle) * innerRadius * 0.82);
+    for (let kink = 1; kink <= 4; kink += 1) {
+      const part = kink / 4;
+      const jitter = Math.sin(time * 0.009 + filament * 2.1 + kink * 5.7) * r * 0.08;
+      const reach = innerRadius + (outerRadius - innerRadius) * part;
+      const offset = angle + jitter / Math.max(1, reach);
+      context.lineTo(Math.cos(offset) * reach, Math.sin(offset) * reach * 0.82);
+    }
+    context.strokeStyle = `rgba(183, 244, 255, ${0.58 * energy})`;
+    context.lineWidth = Math.max(0.8, r * 0.014);
+    context.shadowBlur = r * 0.22;
+    context.shadowColor = "#54cfff";
+    context.stroke();
+  }
+
+  for (let i = 0; i < 17; i += 1) {
+    const angle = (Math.PI * 2 * i) / 17 + time * (i % 2 ? 0.0015 : -0.0011);
+    const orbit = r * (0.98 + ((i % 5) * 0.11));
     const sparkleX = Math.cos(angle) * orbit;
-    const sparkleY = Math.sin(angle) * orbit * 0.65;
-    const sparkleRadius = Math.max(1.5, r * (i % 3 === 0 ? 0.055 : 0.028));
+    const sparkleY = Math.sin(angle) * orbit * 0.72;
+    const sparkleRadius = Math.max(1, r * (i % 4 === 0 ? 0.04 : 0.018));
     context.beginPath();
     context.arc(sparkleX, sparkleY, sparkleRadius, 0, Math.PI * 2);
-    context.fillStyle = i % 2 ? "#91eaff" : "#ffffff";
+    context.fillStyle = i % 3 ? "#91eaff" : "#ffffff";
     context.fill();
   }
 
@@ -150,7 +299,9 @@ export default function App() {
   const animationRef = useRef<number>(0);
   const runningRef = useRef(false);
   const previewRef = useRef(false);
-  const gestureStartedRef = useRef<number | null>(null);
+  const signStartedRef = useRef<number | null>(null);
+  const sequenceStageRef = useRef<SequenceStage>("sign");
+  const rubSamplesRef = useRef<MotionSample[]>([]);
   const previousHandCountRef = useRef(-1);
   const previousGestureRef = useRef(false);
   const previousChargeRef = useRef(-1);
@@ -159,6 +310,7 @@ export default function App() {
   const [isStarting, setIsStarting] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [previewEffect, setPreviewEffect] = useState(false);
+  const [sequenceStage, setSequenceStage] = useState<SequenceStage>("sign");
   const [handCount, setHandCount] = useState(0);
   const [gestureActive, setGestureActive] = useState(false);
   const [charge, setCharge] = useState(0);
@@ -179,13 +331,16 @@ export default function App() {
     landmarkerRef.current = null;
 
     if (videoRef.current) videoRef.current.srcObject = null;
-    gestureStartedRef.current = null;
+    signStartedRef.current = null;
+    sequenceStageRef.current = "sign";
+    rubSamplesRef.current = [];
     previousHandCountRef.current = -1;
     previousGestureRef.current = false;
     previousChargeRef.current = -1;
     lastLandmarksRef.current = [];
     setIsRunning(false);
     setIsStarting(false);
+    setSequenceStage("sign");
     setHandCount(0);
     setGestureActive(false);
     setCharge(0);
@@ -199,6 +354,14 @@ export default function App() {
     setErrorMessage("");
     setIsStarting(true);
     setMessage("Meminta akses kamera...");
+    sequenceStageRef.current = "sign";
+    signStartedRef.current = null;
+    rubSamplesRef.current = [];
+    previousGestureRef.current = false;
+    previousChargeRef.current = -1;
+    setSequenceStage("sign");
+    setGestureActive(false);
+    setCharge(0);
 
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -254,6 +417,7 @@ export default function App() {
       let frames = 0;
       let fpsStartedAt = performance.now();
       let lastUiUpdate = 0;
+      let displayedMessage = "Bentuk sign jari silang untuk memulai";
 
       const drawFrame = (now: number) => {
         if (!runningRef.current || !videoRef.current || !canvasRef.current || !landmarkerRef.current) return;
@@ -278,10 +442,12 @@ export default function App() {
 
         const videoWidth = currentVideo.videoWidth;
         const videoHeight = currentVideo.videoHeight;
+        let inferenceUpdated = false;
         if (videoWidth > 0 && videoHeight > 0 && now - previousInference >= 30) {
           const result = landmarkerRef.current.detectForVideo(currentVideo, now);
           lastLandmarksRef.current = result.landmarks;
           previousInference = now;
+          inferenceUpdated = true;
         }
 
         const sourceHands = lastLandmarksRef.current;
@@ -326,53 +492,112 @@ export default function App() {
         let orbRadius = 56;
         let progress = 0;
         let forming = false;
-        if (sourceHands.length >= 2 && videoWidth > 0 && videoHeight > 0) {
+        let nextMessage = "Tunjukkan kedua tangan ke kamera";
+        const currentStage = sequenceStageRef.current;
+
+        if (currentStage === "sign") {
+          if (sourceHands.length >= 2 && videoWidth > 0 && videoHeight > 0) {
+            if (isCrossedFingerSign(sourceHands, videoWidth, videoHeight)) {
+              signStartedRef.current ??= now;
+              progress = Math.min(1, (now - signStartedRef.current) / 650);
+              nextMessage = progress >= 1
+                ? "Sign diterima. Atur satu telapak menadah di bawah tangan satunya"
+                : "Pertahankan sign jari silang...";
+
+              if (progress >= 1) {
+                sequenceStageRef.current = "rub";
+                signStartedRef.current = null;
+                rubSamplesRef.current = [];
+                setSequenceStage("rub");
+                progress = 0;
+              }
+            } else {
+              signStartedRef.current = null;
+              nextMessage = "Silangkan telunjuk: satu tegak, satu melintang";
+            }
+          } else {
+            signStartedRef.current = null;
+            nextMessage = "Tunjukkan kedua tangan untuk membuat sign";
+          }
+        } else if (sourceHands.length >= 2 && videoWidth > 0 && videoHeight > 0) {
           const first = sourceHands[0];
           const second = sourceHands[1];
           const firstCenter = averageLandmarks(first);
           const secondCenter = averageLandmarks(second);
-          const palmDistance = Math.hypot(
-            (firstCenter.x - secondCenter.x) * videoWidth,
-            (firstCenter.y - secondCenter.y) * videoHeight,
-          );
           const firstPalmWidth = landmarkDistance(first[5], first[17], videoWidth, videoHeight);
           const secondPalmWidth = landmarkDistance(second[5], second[17], videoWidth, videoHeight);
           const averagePalmWidth = (firstPalmWidth + secondPalmWidth) / 2;
-          const distanceInFrame = palmDistance * scale;
-          const isCupping = palmDistance > averagePalmWidth * 0.42
-            && palmDistance < averagePalmWidth * 2.55
-            && distanceInFrame < width * 0.7;
+          const holder = firstCenter.y > secondCenter.y ? firstCenter : secondCenter;
+          const rubbingHand = firstCenter.y > secondCenter.y ? secondCenter : firstCenter;
+          const dx = (rubbingHand.x - holder.x) * videoWidth;
+          const dy = (rubbingHand.y - holder.y) * videoHeight;
+          const spacing = Math.hypot(dx, dy);
+          const isRubbingPosition = dy < -averagePalmWidth * 0.16
+            && Math.abs(dx) < averagePalmWidth * 1.75
+            && spacing > averagePalmWidth * 0.3
+            && spacing < averagePalmWidth * 2.2;
 
-          forming = isCupping;
-          if (isCupping) {
-            gestureStartedRef.current ??= now;
-            progress = Math.min(1, (now - gestureStartedRef.current) / 900);
-            center = mapPoint({
-              x: (firstCenter.x + secondCenter.x) / 2,
-              y: (firstCenter.y + secondCenter.y) / 2,
-            });
-            orbRadius = Math.max(31, Math.min(92, averagePalmWidth * scale * 0.58));
-          } else {
-            gestureStartedRef.current = null;
+          forming = isRubbingPosition;
+          center = mapPoint({
+            x: (firstCenter.x + secondCenter.x) / 2,
+            y: (firstCenter.y + secondCenter.y) / 2,
+          });
+          orbRadius = Math.max(34, Math.min(96, averagePalmWidth * scale * 0.62));
+
+          if (inferenceUpdated) {
+            if (isRubbingPosition) {
+              const angle = Math.atan2(dy, dx);
+              const samples = rubSamplesRef.current;
+              const previous = samples[samples.length - 1];
+              const currentSample = { time: now, angle, x: dx, y: dy };
+              if (previous && now - previous.time < 480) {
+                const angleDelta = Math.abs(Math.atan2(
+                  Math.sin(angle - previous.angle),
+                  Math.cos(angle - previous.angle),
+                ));
+                const movement = Math.hypot(dx - previous.x, dy - previous.y);
+                if (angleDelta < 1.45 && movement > averagePalmWidth * 0.012) {
+                  samples.push(currentSample);
+                } else if (movement > averagePalmWidth * 1.1) {
+                  rubSamplesRef.current = [currentSample];
+                }
+              } else {
+                rubSamplesRef.current = [currentSample];
+              }
+            } else {
+              rubSamplesRef.current = [];
+            }
           }
+
+          rubSamplesRef.current = rubSamplesRef.current.filter((sample) => now - sample.time < 2300);
+          const motion = measureRubMotion(rubSamplesRef.current);
+          const turningProgress = motion.sweep / (Math.PI * 1.3);
+          const rubbingProgress = motion.travel / Math.max(1, averagePalmWidth * 3.2);
+          progress = Math.min(1, Math.max(turningProgress, rubbingProgress));
+          nextMessage = isRubbingPosition
+            ? progress >= 1
+              ? "Rasengan aktif. Terus gosok tangan di ruang bola"
+              : "Gosok atau putar tangan atas di atas telapak"
+            : "Telapak bawah menadah, tangan satunya bergerak di atasnya";
         } else {
-          gestureStartedRef.current = null;
+          rubSamplesRef.current = [];
+          nextMessage = "Sign aktif. Tunjukkan lagi kedua tangan untuk mulai menggosok";
         }
 
-        const isActive = forming && progress >= 1;
+        const isActive = sequenceStageRef.current === "rub" && forming && progress >= 1;
         if (previousGestureRef.current !== isActive) {
           previousGestureRef.current = isActive;
           setGestureActive(isActive);
         }
 
-        if (previewRef.current && (!forming || sourceHands.length < 2)) {
+        if (previewRef.current && (!forming || !center)) {
           center = { x: width * 0.5, y: height * 0.52 };
           orbRadius = Math.min(84, Math.max(48, height * 0.16));
           progress = 1;
         }
 
-        if (center && (forming || previewRef.current)) {
-          drawOrb(context, center.x, center.y, orbRadius, now, Math.max(0.16, progress));
+        if (center && ((sequenceStageRef.current === "rub" && forming) || previewRef.current)) {
+          drawOrb(context, center.x, center.y, orbRadius, now, previewRef.current ? 1 : 0.25 + progress * 0.75);
         }
 
         if (now - lastUiUpdate > 120) {
@@ -380,12 +605,10 @@ export default function App() {
           if (previousHandCountRef.current !== count) {
             previousHandCountRef.current = count;
             setHandCount(count);
-            setMessage(count === 0 ? "Tunjukkan kedua tangan ke kamera" : count === 1 ? "Satu tangan terbaca, tampilkan tangan satunya" : forming ? progress >= 1 ? "Rasengan aktif, tahan posenya" : "Tahan posisi, chakra sedang terkumpul" : "Dekatkan telapak seperti menyangga bola");
-          } else if (count >= 2) {
-            const nextMessage = forming
-              ? progress >= 1 ? "Rasengan aktif, tahan posenya" : "Tahan posisi, chakra sedang terkumpul"
-              : "Dekatkan telapak seperti menyangga bola";
-            if (message !== nextMessage) setMessage(nextMessage);
+          }
+          if (displayedMessage !== nextMessage) {
+            displayedMessage = nextMessage;
+            setMessage(nextMessage);
           }
 
           const nextCharge = Math.round(progress * 100);
@@ -423,16 +646,26 @@ export default function App() {
     void startCamera();
   };
 
+  const resetSequence = () => {
+    sequenceStageRef.current = "sign";
+    signStartedRef.current = null;
+    rubSamplesRef.current = [];
+    previousGestureRef.current = false;
+    previousChargeRef.current = -1;
+    setSequenceStage("sign");
+    setGestureActive(false);
+    setCharge(0);
+    setMessage("Silangkan telunjuk: satu tegak, satu melintang");
+  };
+
   const statusLabel = isStarting
     ? "MENYIAPKAN KAMERA"
     : gestureActive
       ? "RASENGAN AKTIF"
       : isRunning
-        ? handCount >= 2
-          ? charge > 0
-            ? "CHAKRA TERKUMPUL"
-            : "TANGAN TERDETEKSI"
-          : "MENCARI TANGAN"
+        ? sequenceStage === "sign"
+          ? charge > 0 ? "SIGN TERDETEKSI" : "CARI SIGN SILANG"
+          : charge > 0 ? "CHAKRA BERPUTAR" : "SIGN AKTIF"
         : "SIAP DICOBA";
 
   return (
@@ -458,7 +691,7 @@ export default function App() {
           <div className="eyebrow"><span className="eyebrow-line" /> REALTIME CHAKRA TRACKING <span className="eyebrow-index">01 / 01</span></div>
 
           <h1 id="page-title">Fokus.<br /><span>Bentuk.</span><br />Lepaskan.</h1>
-          <p className="intro-copy">Dekatkan kedua tangan, kumpulkan chakra, lalu lihat Rasengan terbentuk langsung dari kamera.</p>
+          <p className="intro-copy">Aktifkan sign jari silang, lalu gosokkan tangan di atas telapak. Rasengan terbentuk mengikuti gerakmu.</p>
 
           <div className="primary-actions">
             <button className={`primary-button ${isRunning ? "is-live" : ""}`} onClick={toggleCamera} disabled={isStarting}>
@@ -473,20 +706,30 @@ export default function App() {
 
           <div className="gesture-card">
             <div className="card-topline">
-              <span>GESTURE SIGNATURE</span>
-              <span className="step-count">2 LANGKAH</span>
+              <span>GESTURE SEQUENCE</span>
+              {sequenceStage === "rub" ? (
+                <button className="reset-sequence" onClick={resetSequence}><RotateCcw size={11} /> ULANGI SIGN</button>
+              ) : (
+                <span className="step-count">01 SIGN <span>→</span> 02 RUB</span>
+              )}
             </div>
             <div className="guide-row">
               <div className="guide-number">01</div>
               <div className="guide-icon"><Hand size={18} /></div>
-              <div className="guide-text"><strong>Angkat kedua tangan</strong><span>Pastikan tangan terlihat utuh di kamera.</span></div>
-              <Check className="guide-check" size={15} />
+              <div className="guide-text">
+                <strong>{sequenceStage === "sign" ? "Sign jari silang" : "Sign aktif"}</strong>
+                <span>{sequenceStage === "sign" ? "Telunjuk satu tegak, satu melintang." : "Sekarang bentuk ruang bola di telapak."}</span>
+              </div>
+              {sequenceStage === "rub" ? <Check className="guide-check" size={15} /> : <span className="hold-pill">0.65s</span>}
             </div>
             <div className="guide-row">
               <div className="guide-number">02</div>
               <div className="guide-icon"><Sparkles size={17} /></div>
-              <div className="guide-text"><strong>Rapatkan dan tahan</strong><span>Posisikan telapak seperti menyangga bola.</span></div>
-              <span className="hold-pill">0.9s</span>
+              <div className="guide-text">
+                <strong>{sequenceStage === "rub" ? "Tadah lalu gosok" : "Siapkan ruang bola"}</strong>
+                <span>Tangan bawah menadah, tangan atas menggosok di atasnya.</span>
+              </div>
+              <span className="hold-pill">{sequenceStage === "rub" ? `${charge}%` : "3D"}</span>
             </div>
             <div className="charge-track"><div className="charge-fill" style={{ width: `${charge}%` }} /></div>
           </div>
@@ -522,11 +765,11 @@ export default function App() {
               <div className="stage-corners" aria-hidden="true"><i /><i /><i /><i /></div>
               <div className="stage-topline">
                 <div className="stage-chip"><span className={`record-dot ${isRunning ? "recording" : ""}`} /> {isRunning ? "LIVE INPUT" : "STANDBY"}</div>
-                <div className="stage-chip stage-chip-muted"><Cpu size={12} /> {isRunning ? `${fps || 0} FPS` : "HAND LANDMARKER"}</div>
+                <div className="stage-chip stage-chip-muted"><Cpu size={12} /> {isRunning ? `${fps || 0} FPS · ${sequenceStage === "sign" ? "SIGN" : "RUB"}` : "HAND LANDMARKER"}</div>
               </div>
 
               <div className="stage-bottomline">
-                <div className="stage-message"><span className="stage-message-icon">{gestureActive ? <Zap size={14} /> : <Hand size={14} />}</span><span>{message}</span></div>
+                <div className="stage-message"><span className="stage-message-icon">{gestureActive ? <Zap size={14} /> : sequenceStage === "sign" ? <Hand size={14} /> : <Sparkles size={14} />}</span><span>{message}</span></div>
                 <button className={`preview-toggle ${previewEffect ? "preview-on" : ""}`} onClick={() => setPreviewEffect((value) => !value)} aria-pressed={previewEffect}>
                   <Play size={12} fill="currentColor" /> {previewEffect ? "MATIKAN DEMO" : "DEMO EFEK"}
                 </button>
@@ -535,12 +778,12 @@ export default function App() {
 
             <div className="camera-footer">
               <div className="metric"><span>HANDS IN FRAME</span><strong>{isRunning ? `${handCount} / 2` : "-- / 2"}</strong></div>
-              <div className="metric"><span>GESTURE</span><strong className={gestureActive ? "metric-active" : ""}>{gestureActive ? "RASENGAN" : charge > 0 ? `${charge}%` : "MENUNGGU"}</strong></div>
+              <div className="metric"><span>GESTURE</span><strong className={gestureActive ? "metric-active" : ""}>{gestureActive ? "RASENGAN" : sequenceStage === "sign" ? charge > 0 ? `SIGN ${charge}%` : "CARI SIGN" : charge > 0 ? `${charge}%` : "SIAP GOSOK"}</strong></div>
               <div className="metric metric-right"><span>PROCESSING</span><strong><span className="processing-dot" /> {isRunning ? "ON DEVICE" : "LOKAL"}</strong></div>
             </div>
           </div>
 
-          <div className="preview-caption"><div><span className="caption-bar" />{isRunning ? "Pelacakan tangan aktif" : "Pratinjau kamera"}</div><span>1280 × 720 <i /> LOCAL INFERENCE</span></div>
+          <div className="preview-caption"><div><span className="caption-bar" />{isRunning ? sequenceStage === "sign" ? "Menunggu sign silang" : "Mengikuti gerakan gosok" : "Pratinjau kamera"}</div><span>1280 × 720 <i /> LOCAL INFERENCE</span></div>
         </section>
       </main>
 

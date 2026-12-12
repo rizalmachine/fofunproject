@@ -1,6 +1,6 @@
 # Chakra Lab
 
-Demo web camera yang mengenali kedua tangan, lalu menggambar efek Rasengan saat telapak didekatkan dan ditahan.
+Demo kamera web yang mengenali sign jari silang, lalu menggambar Rasengan saat satu tangan menadah dan tangan lain menggosok udara di atasnya.
 
 ## Jalankan
 
@@ -13,17 +13,21 @@ npm run dev
 
 Buka alamat localhost yang ditampilkan Vite, biasanya `http://localhost:5173`, lalu tekan **Nyalakan kamera** dan izinkan akses kamera. Kalau izinnya pernah ditolak, ubah izin kamera dari ikon di address bar browser.
 
-Tekan **Demo efek** untuk melihat orb tanpa kamera. Untuk memicu dengan gesture, tampilkan dua tangan ke kamera, dekatkan telapak seperti menyangga bola, lalu tahan sekitar satu detik.
+Tekan **Demo efek** untuk melihat tampilan orb. Untuk memicunya lewat gesture:
+
+1. Tampilkan kedua tangan dan silangkan telunjuk seperti sign pada gambar. Tahan sampai aplikasi menerima sign.
+2. Posisikan satu tangan menadah di bawah. Gerakkan tangan satunya melingkar atau menggosok udara di atas telapak, dengan jarak kira-kira sebesar bola.
+3. Lanjutkan gerakan sampai chakra penuh dan Rasengan menyala.
 
 ## Cara kerja
 
 - MediaPipe Hand Landmarker mendeteksi 21 titik pada tiap tangan di browser.
-- Gesture dikenali secara lokal saat kedua telapak berada berdekatan dan stabil selama sekitar 0.9 detik.
-- Bola chakra, pusaran, dan partikel digambar lewat Canvas 2D dan mengikuti titik tengah kedua telapak.
+- Sign silang dikenali dari orientasi telunjuk kedua tangan yang saling bersilang, lalu harus ditahan sekitar 0.65 detik.
+- Tahap berikutnya mengukur putaran dan perpindahan tangan atas di atas telapak bawah. Bola chakra bercahaya, pusaran, dan partikel digambar secara prosedural lewat Canvas 2D di antara kedua tangan.
 - Aplikasi mencoba akselerasi GPU terlebih dahulu, lalu berpindah ke CPU bila GPU browser tidak tersedia.
 
 Kamera dan inferensi video berjalan di perangkat. Model dan WebAssembly diunduh saat aplikasi pertama kali dijalankan. Dokumentasi MediaPipe menyatakan input media diproses di perangkat dan tidak dikirim ke server, tetapi SDK mengirim metrik penggunaan dan performa. [Dokumentasi setup web MediaPipe](https://ai.google.dev/edge/mediapipe/solutions/setup_web).
 
 ## Catatan gesture
 
-Versi ini memakai aturan jarak telapak, bukan model yang sudah dilatih khusus untuk segel tangan Naruto. Pencahayaan cukup dan kedua tangan terlihat penuh akan membantu deteksi. Tidak ada audio atau video yang disimpan.
+Versi ini memakai landmark dan aturan gesture, bukan model yang dilatih khusus untuk segel tangan Naruto. Sign memerlukan dua telunjuk yang tampak bersilang; setelah itu satu telapak harus berada di bawah dan tangan lainnya bergerak di atasnya. Pencahayaan cukup dan kedua tangan terlihat penuh akan membantu deteksi. Tidak ada audio atau video yang disimpan.
